@@ -1,0 +1,6 @@
+vigil
+vigil-debug
+vigil-test
+*.o
+*.tmp
+*.swp

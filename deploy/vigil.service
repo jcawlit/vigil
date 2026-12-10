@@ -1,0 +1,59 @@
+# Vigil home-server watchdog — hardened systemd unit.
+#
+#   sudo make install
+#   sudo vigil init -o /etc/vigil/vigil.conf      # then edit it
+#   sudo systemctl daemon-reload && sudo systemctl enable --now vigil
+#   journalctl -u vigil -f                         # transitions + alerts
+#   sudo systemctl reload vigil                    # re-read config (SIGHUP)
+#
+# Runs as root only so it can read /var/run/docker.sock and run smartctl;
+# everything else is locked down. If you monitor neither Docker nor SMART,
+# you can set User=/Group= to an unprivileged account.
+
+[Unit]
+Description=Vigil home-server watchdog
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/vigil daemon -c /etc/vigil/vigil.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=10
+
+# State (history.tsv, state.conf, alerts.log) lives in /var/lib/vigil.
+StateDirectory=vigil
+StateDirectoryMode=0750
+
+# Filesystem: everything read-only except the state directory.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+UMask=0027
+
+# Privileges: only raw disk access (smartctl) and reading backup dirs.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_RAWIO CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# Resource ceilings (vigil itself uses ~3 MB).
+MemoryMax=64M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

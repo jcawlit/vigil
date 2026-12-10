@@ -1,0 +1,69 @@
+# vigil.conf — every key, with its default. Lines starting with # or ; are comments.
+# Validate with: vigil check -c vigil.conf   (errors are reported as file:line)
+
+[general]
+interval_sec = 30              # daemon check interval (1..86400)
+state_dir = /var/lib/vigil     # history.tsv, state.conf, alerts.log
+alert_cooldown_sec = 1800      # min seconds between notifications per check (escalations bypass it)
+history_sample_sec = 900       # write a history sample at least this often (and on every status change)
+history_max_kb = 512           # history.tsv is trimmed to half when it grows past this
+docker_socket = /var/run/docker.sock
+# webhook_type = ntfy          # none | ntfy | discord | generic
+# webhook_url = https://ntfy.sh/my-home-server
+show_commands = yes            # print the shell command behind each check (also: --no-commands)
+
+[host]
+enabled = yes
+mem_warn_pct = 80
+mem_crit_pct = 92
+cpu_warn_pct = 85
+cpu_crit_pct = 97
+swap_warn_pct = 80
+load_warn = 4.0                # 5-minute load average; 0 = auto (1.5 x CPUs)
+load_crit = 0                  # 0 = auto (3 x CPUs)
+temp_warn_c = 80
+temp_crit_c = 90
+
+# Running services and failed units. On by default.
+[systemd]
+enabled = yes
+level = warn                   # warn | crit, for failed units and stopped watched services
+# watch = mysql, docker, ssh   # always "yours"; alert if not running ("foo" matches foo.service)
+# ignore = clamav-freshclam    # failures ignored; listed under "system"
+timeout_ms = 5000
+
+[disk /]
+warn_pct = 80
+crit_pct = 90
+full_warn_days = 7             # WARN when the growth trend says full within N days (0 = off)
+
+[disk /mnt/backups]
+require_mount = yes            # CRIT if the drive isn't mounted (dir exists on the root fs)
+
+[docker audiobookshelf]
+container = audiobookshelf     # defaults to the section name
+max_restarts = 3               # WARN above this RestartCount (crash loop)
+
+[http audiobookshelf]
+url = http://127.0.0.1:13378/status   # https:// is probed via curl if installed
+expect_status = 200
+timeout_ms = 3000
+warn_ms = 0                    # WARN when slower than this (0 = off)
+
+[tcp smb]
+host = 127.0.0.1
+port = 445
+timeout_ms = 2000
+warn_ms = 0
+
+[backup audiobooks]
+path = /mnt/backups/audiobooks # directory (newest non-hidden file wins) or a single file
+max_age_hours = 26
+min_size_mb = 10
+max_drop_pct = 50              # WARN if newest is this much smaller than the previous one
+
+[smart /dev/sda]
+temp_warn_c = 55
+temp_crit_c = 65
+realloc_warn = 1               # WARN at this many reallocated sectors
+timeout_ms = 15000
