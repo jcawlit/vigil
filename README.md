@@ -1,64 +1,79 @@
 # vigil
 
-A small Linux server health check for when you're ssh'd in. One ~130 KB C binary, no dependencies.
+Vigil is a small Linux command-line tool for understanding a home server over SSH. It shows what needs
+attention, suggests a command to investigate, and explains what to look for in the output.
 
-Type `vigil` and see host vitals, disks, systemd services, Docker containers, HTTP/TCP services, backups and SMART
-in one screen. Under each check is the shell command behind it, so you learn the standard tools as you go.
+## Try it
+
+From the source directory, with GCC or Clang and Make installed, run
+
+```sh
+make
+./vigil
+./vigil top
+```
+
+No config file or background service is needed. Run `sudo make install` to put `vigil` on your path
+and install the optional systemd unit. HTTPS probes use curl. SMART checks use smartctl.
+
+## Read the report
 
 ```
 $ vigil
+vigil 1.0.0  homeserver  2026-12-15 20:15:00
+0 crit  1 warn  0 skip  2 ok    status WARN
+──────────────────────────────────────────────────────────────────────────────
+NEEDS ATTENTION
+  WARN  services  [systemd]  not running: jellyfin
+        next $ systemctl status jellyfin.service
+               Read Active and the last exit status
 HOST
-  OK    host      cpu 3%  mem 26% 1.9/7.5 GB  swap 38%  load 0.49 0.34 0.23  39C  up 29d 21h
-        see  $ top -bn1 | head -n 5  # load, CPU, memory and swap in one screen
-SYSTEMD
-  WARN  services  42 running (8 yours)  2 failed: clamav-freshclam.service, logrotate.service
-        ran  $ systemctl list-units --state=running,failed --plain --no-legend --no-pager
-        next $ systemctl status clamav-freshclam.service  # its state and newest log lines
-        next $ journalctl -u clamav-freshclam.service -b -n 50 --no-pager  # why it failed
+  OK    host  cpu 3%  mem 26%  swap 38%  load5 0.34  39C  up 29d 21h
 DISKS
-  OK    /         [####......]  43%  187.7 GB / 456.9 GB  245.9 GB free
-        see  $ df -h /  # size, used and free space of this filesystem
+  OK    /  [####......]  43%  187.7 GB / 456.9 GB  245.9 GB free
+──────────────────────────────────────────────────────────────────────────────
+vigil top  explore a check     vigil --commands  learn the commands
 ```
 
-- **ran**: the exact command vigil ran
-- **see**: vigil read the data directly; this command shows the same thing
-- **next**: shown only when something is wrong; where to look first
+Critical checks appear first, followed by warnings, skipped checks and healthy checks.
+`SKIP` means Vigil couldn't verify the check. Exit codes are `0` for no warning or critical result,
+`1` for WARN, `2` for CRIT and `3` for config or usage errors. Use `vigil --json` for scripts.
 
-Exit code is `0` OK, `1` WARN, `2` CRIT, `3` config error.
+Run **`vigil --commands`** to see the full readings and command guide, including healthy checks.
+Use `--no-commands` for just the readings. In the guide, `ran` shows the command Vigil invoked,
+`see` shows how to inspect a reading yourself, and `next` suggests where to investigate.
+Vigil displays the suggested commands for you to run yourself.
 
-## Install
+## Explore with vigil top
+
+Move with `j` / `k` or the arrow keys. The bottom panel explains the selected check and suggests
+a command. Press **`o`** or Enter for details, then `q` to go back.
+
+- Open a disk to see space, the fill forecast when available, and how to read `df` and `du`.
+- Open a Docker container to see its image, start time, restart policy, published ports and mounts
+  when available. Mappings run from host to container. Long lists are abbreviated. The restart
+  count is cumulative. Use the suggested `docker stats` command for a live resource sample.
+- Open SYSTEMD to browse services with uptime, memory, PID and commands for the selected unit.
+  The **yours** group includes watched units and services Vigil doesn't recognize as OS services.
+
+`c` toggles commands · `f` filters out healthy checks · `a` opens the alert log · `r` refreshes · `q` quits
+
+## Optional configuration
+
+Vigil checks host vitals and systemd by default. It discovers mounted filesystems and Docker
+containers on each run and refresh, including when a config file exists. Docker discovery needs
+access to the configured socket. A missing default socket is normal on hosts without Docker.
+
+Start with just the settings you want, or generate a starter file with your current mounts and containers.
 
 ```sh
-make && sudo make install
-vigil              # one-shot report
-vigil top          # live dashboard
-```
-
-Needs only `gcc` or `clang` and `make`. `curl` (for `https://` checks) and `smartctl` are used if present.
-
-## vigil top
-
-Move with `j`/`k`, press `o` to open the section under the cursor, `q` to close it. Opening SYSTEMD lists every
-service with uptime, memory and PID, grouped into **yours**, **failed** and **system**, with the commands for the
-selected service pinned at the bottom.
-
-`c` show/hide commands · `f` only problems · `a` alert log · `r` refresh · `q` quit
-
-## Config
-
-None needed: vigil auto-detects your disks and containers. To add service probes, backups or SMART:
-
-```sh
+mkdir -p ~/.config/vigil
 vigil init -o ~/.config/vigil/vigil.conf
 ```
 
-Lookup order: `-c <file>`, `./vigil.conf`, `~/.config/vigil/vigil.conf`, `/etc/vigil/vigil.conf`.
-Every key is documented in [docs/vigil.conf.example](docs/vigil.conf.example).
-
 ```ini
 [systemd]
-watch = docker, ssh        # alert if these stop
-ignore = clamav-freshclam  # don't care if this fails
+watch = docker, ssh
 
 [http jellyfin]
 url = http://127.0.0.1:8096/health
@@ -68,23 +83,45 @@ path = /mnt/backups
 max_age_hours = 26
 ```
 
-Hide the commands once you know them: `--no-commands` or `show_commands = no`.
+Explicit disk paths and container settings take precedence. List anything that must stay present
+so Vigil can report it missing even after it disappears from discovery. Set `require_mount = yes`
+for a dedicated drive. Vigil checks up to 32 disks and 32 containers, including stopped containers.
 
-## Background service (optional)
+**Upgrading an existing config** can add checks and daemon alerts for newly discovered items.
+To monitor only the disks and containers you list, add these settings to `[general]`.
 
-`vigil daemon` checks on an interval, keeps a small history (uptime %, days until a disk is full) and sends alerts
-to ntfy, Discord or a webhook.
+```ini
+[general]
+discover_disks = no
+discover_docker = no
+```
+
+Remove `show_commands = yes` from older generated configs to use the compact report.
+The search order is `-c <file>`, `./vigil.conf`, `$XDG_CONFIG_HOME/vigil/vigil.conf`
+(default `~/.config/vigil/vigil.conf`), then `/etc/vigil/vigil.conf`.
+See [all settings](docs/vigil.conf.example).
+
+## Optional history and alerts
+
+`vigil daemon` requires a config. It records a small local history and can send alerts to ntfy,
+Discord or a webhook. After installation, set up the service with
 
 ```sh
 sudo vigil init -o /etc/vigil/vigil.conf
-sudo systemctl daemon-reload && sudo systemctl enable --now vigil
+sudo systemctl daemon-reload
+sudo systemctl enable --now vigil
 ```
+
+With readable history in the same state directory, Vigil estimates disk fill time and shows
+changes in disk use of at least 0.1 GB and increases in restart counts. It compares against the
+nearest sample 23–25 hours old for the same check name. A missing baseline leaves the comparison
+blank. Recreating a container can reset its counter.
 
 ## Development
 
 ```sh
-make test          # full suite under AddressSanitizer + UndefinedBehaviorSanitizer
-make CC=clang test
+make test          # AddressSanitizer and UndefinedBehaviorSanitizer
+make -B CC=clang test
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for how it fits together.

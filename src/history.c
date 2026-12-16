@@ -91,7 +91,7 @@ double history_uptime_pct(const hist_point *p, size_t n, uint32_t key, time_t si
                 continue;
             cur = &p[i];
         }
-        if (prev) {
+        if (prev && prev->status != VG_SKIP) {
             time_t start = prev->t > since ? prev->t : since;
             time_t end = cur ? cur->t : now;
             double span = end > start ? (double)(end - start) : 0;

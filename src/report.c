@@ -1,6 +1,7 @@
 /* report.c — `vigil check` output, plain or --json. */
 #include "report.h"
 #include "cmd.h"
+#include "explain.h"
 #include "json.h"
 #include "util.h"
 
@@ -75,7 +76,7 @@ void report_size(char *buf, size_t len, double gb)
         snprintf(buf, len, "%.1f MB", gb * 1024.0);
 }
 
-static void detail_host(const vg_host_detail *h, char *b, size_t len)
+static void detail_host(const vg_host_detail *h, char *b, size_t len, int compact)
 {
     char cpu[16] = "--", up[32], tmp[24] = "", swp[24] = "";
     if (h->cpu_pct >= 0)
@@ -85,7 +86,11 @@ static void detail_host(const vg_host_detail *h, char *b, size_t len)
     if (h->swap_pct >= 0)
         snprintf(swp, sizeof swp, "  swap %.0f%%", h->swap_pct);
     vg_fmt_duration(h->uptime_sec, up, sizeof up);
-    snprintf(b, len, "cpu %s  mem %.0f%% %.1f/%.1f GB%s  load %.2f %.2f %.2f%s  up %s", cpu, h->mem_pct,
+    if (compact) {
+        snprintf(b, len, "cpu %s  mem %.0f%%%s  load5 %.2f%s  up %s", cpu, h->mem_pct, swp, h->load5, tmp, up);
+        return;
+    }
+    snprintf(b, len, "cpu %s (%d CPUs)  mem %.0f%% %.1f/%.1f GB%s  load %.2f %.2f %.2f%s  up %s", cpu, h->ncpu, h->mem_pct,
              h->mem_used_gb, h->mem_total_gb, swp, h->load1, h->load5, h->load15, tmp, up);
 }
 
@@ -123,7 +128,7 @@ void report_detail(const vg_result *r, char *b, size_t len)
     if (!r->has_detail)
         return;
     switch (r->kind) {
-    case VG_K_HOST: detail_host(&r->d.host, b, len); break;
+    case VG_K_HOST: detail_host(&r->d.host, b, len, 0); break;
     case VG_K_DISK: detail_disk(&r->d.disk, b, len); break;
     case VG_K_DOCKER: {
         const vg_docker_detail *c = &r->d.docker;
@@ -145,13 +150,34 @@ void report_detail(const vg_result *r, char *b, size_t len)
     case VG_K_SMART: {
         const vg_smart_detail *s = &r->d.smart;
         char t[16] = "--";
+        char realloc_count[24] = "--", pending[24] = "--";
         if (s->temp_c >= 0)
             snprintf(t, sizeof t, "%dC", s->temp_c);
-        snprintf(b, len, "%s  %s  realloc %ld  pending %ld", s->health == 1 ? "PASSED" : "FAILED", t,
-                 s->realloc < 0 ? 0 : s->realloc, s->pending < 0 ? 0 : s->pending);
+        if (s->realloc >= 0)
+            snprintf(realloc_count, sizeof realloc_count, "%ld", s->realloc);
+        if (s->pending >= 0)
+            snprintf(pending, sizeof pending, "%ld", s->pending);
+        snprintf(b, len, "%s  %s  realloc %s  pending %s", s->health == 1 ? "PASSED" : "FAILED", t,
+                 realloc_count, pending);
         break;
     }
     default: break;
+    }
+}
+
+/* Keep the reason visible ahead of long rows in narrow terminals. */
+void report_reading(const vg_result *r, char *b, size_t len)
+{
+    if (r->has_detail && r->kind == VG_K_DISK && r->msg[0]) {
+        char fr[24];
+        report_size(fr, sizeof fr, r->d.disk.free_gb);
+        snprintf(b, len, "%s free  %s", fr, r->msg);
+    } else if (r->msg[0]) {
+        vg_strlcpy(b, r->msg, len);
+    } else if (r->has_detail && r->kind == VG_K_HOST) {
+        detail_host(&r->d.host, b, len, 1);
+    } else {
+        report_detail(r, b, len);
     }
 }
 
@@ -175,48 +201,118 @@ void report_cmds(FILE *f, const vg_result *r, int indent, int color)
     }
 }
 
+void report_order(const vg_result *r, int n, int *order)
+{
+    static const vg_status priority[] = {VG_CRIT, VG_WARN, VG_SKIP, VG_OK};
+    int k = 0;
+    for (size_t j = 0; j < VG_ARRAY_LEN(priority); j++)
+        for (int i = 0; i < n; i++)
+            if (r[i].status == priority[j])
+                order[k++] = i;
+}
+
+const char *report_group(const vg_result *r)
+{
+    if (r->status == VG_SKIP)
+        return "NOT CHECKED";
+    return r->status == VG_OK ? report_section(r->kind) : "NEEDS ATTENTION";
+}
+
+void report_summary(char *buf, size_t len, const vg_result *r, int n)
+{
+    int count[4] = {0};
+    for (int i = 0; i < n; i++)
+        count[r[i].status]++;
+    snprintf(buf, len, "%d crit  %d warn  %d skip  %d ok",
+             count[VG_CRIT], count[VG_WARN], count[VG_SKIP], count[VG_OK]);
+}
+
+const vg_cmd *report_first_cmd(const vg_result *r)
+{
+    for (int i = 0; i < r->ncmds; i++)
+        if (r->cmds[i].kind == VG_CMD_NEXT)
+            return &r->cmds[i];
+    if (r->status == VG_OK)
+        for (int i = 0; i < r->ncmds; i++)
+            if (r->cmds[i].kind == VG_CMD_SEE)
+                return &r->cmds[i];
+    return r->ncmds ? &r->cmds[0] : NULL;
+}
+
 void report_text(FILE *f, const vg_result *r, int n, const char *host, time_t now, int color, int show_cmds)
 {
-    char ts[32], detail[256];
-    int namew = 8, counts[4] = {0};
-    for (int i = 0; i < n; i++) {
-        int l = (int)strlen(r[i].name);
-        if (l > namew)
-            namew = l > 24 ? 24 : l;
-        counts[r[i].status]++;
-    }
+    char ts[32], detail[256], summary[96];
+    const char *dim = color ? C_DIM : "", *rs = color ? C_RESET : "";
+    int order[VG_MAX_RESULTS];
+    report_order(r, n, order);
+    report_summary(summary, sizeof summary, r, n);
     vg_fmt_clock(now, ts, sizeof ts);
-    fprintf(f, "%svigil %s%s  %s  %s%s%s\n", color ? C_BOLD : "", VIGIL_VERSION, color ? C_RESET : "", host,
-            color ? C_DIM : "", ts, color ? C_RESET : "");
+    fprintf(f, "%svigil %s%s  %s  %s%s%s\n", color ? C_BOLD : "", VIGIL_VERSION, rs, host, dim, ts, rs);
+    vg_status worst = (vg_status)vg_exit_code(r, n);
+    fputs(summary, f);
+    if (worst != VG_OK)
+        fprintf(f, "    status %s%s%s", color ? report_status_color(worst) : "", vg_status_str(worst), rs);
+    fputc('\n', f);
     rule(f, color);
 
-    int last_section = -1;
-    for (int i = 0; i < n; i++) {
-        int sec = report_section_index(r[i].kind);
-        if (sec != last_section) {
-            fprintf(f, "%s%s%s\n", color ? C_DIM : "", report_section(r[i].kind), color ? C_RESET : "");
-            last_section = sec;
+    const char *last = "";
+    int namew = 0;
+    for (int j = 0; j < n; j++) {
+        const vg_result *v = &r[order[j]];
+        const char *group = report_group(v);
+        if (strcmp(last, group)) {
+            fprintf(f, "%s%s%s\n", dim, group, rs);
+            last = group;
+            namew = 0;
+            for (int k = j; k < n && !strcmp(group, report_group(&r[order[k]])); k++) {
+                int w = (int)strlen(r[order[k]].name);
+                if (w > namew)
+                    namew = w > 24 ? 24 : w;
+            }
         }
-        const char *sc = color ? report_status_color(r[i].status) : "";
-        const char *rs = color ? C_RESET : "";
-        report_detail(&r[i], detail, sizeof detail);
-        fprintf(f, "  %s%-4s%s  %-*.*s  %s", sc, vg_status_str(r[i].status), rs, namew, namew, r[i].name, detail);
-        if (r[i].msg[0])
-            fprintf(f, "%s%s%s%s", detail[0] ? "  " : "", sc, r[i].msg, rs);
-        fputc('\n', f);
-        if (show_cmds)
-            report_cmds(f, &r[i], 8, color);
+        const char *sc = color ? report_status_color(v->status) : "";
+        if (show_cmds > 0 && v->status == VG_OK)
+            report_detail(v, detail, sizeof detail);
+        else
+            report_reading(v, detail, sizeof detail);
+        fprintf(f, "  %s%-4s%s  %-*s  ", sc, vg_status_str(v->status), rs, namew, v->name);
+        if (v->status != VG_OK)
+            fprintf(f, "%s[%s]%s  ", dim, vg_kind_str(v->kind), rs);
+        fprintf(f, "%s\n", detail);
+        if (v->change[0])
+            fprintf(f, "        %s\n", v->change);
+        if (show_cmds > 0) {
+            if (v->msg[0] && v->has_detail) {
+                report_detail(v, detail, sizeof detail);
+                fprintf(f, "        %s\n", detail);
+            }
+            if (v->kind == VG_K_DOCKER && v->has_detail) {
+                const vg_docker_detail *c = &v->d.docker;
+                if (c->image[0]) fprintf(f, "        image    %s\n", c->image);
+                if (c->policy[0]) fprintf(f, "        restart  %s\n", c->policy);
+                if (c->started[0]) fprintf(f, "        started  %s\n", c->started);
+                if (c->ports[0]) fprintf(f, "        ports    %s\n", c->ports);
+                if (c->mounts[0]) fprintf(f, "        mounts   %s\n", c->mounts);
+            }
+            fprintf(f, "        %s%s%s\n", dim, explain_insight(v), rs);
+            report_cmds(f, v, 8, color);
+        } else if (show_cmds < 0 && v->status != VG_OK) {
+            const vg_cmd *c = report_first_cmd(v);
+            if (c && c->kind == VG_CMD_NEXT) {
+                fprintf(f, "        next $ %s\n", c->text);
+                if (c->note)
+                    fprintf(f, "               %s%s%s\n", dim, c->note, rs);
+            }
+        }
     }
     if (n == 0)
         fputs("  (no checks configured)\n", f);
-    rule(f, color);
-    vg_status worst = (vg_status)vg_exit_code(r, n);
-    fprintf(f, "%d checks  %d ok  %d warn  %d crit  %d skip    status %s%s%s\n", n, counts[VG_OK],
-            counts[VG_WARN], counts[VG_CRIT], counts[VG_SKIP], color ? report_status_color(worst) : "",
-            vg_status_str(worst), color ? C_RESET : "");
-    if (show_cmds && n > 0)
-        fprintf(f, "%sran = vigil executed it  see = same data by hand  next = dig into a problem  "
-                   "(hide: --no-commands)%s\n", color ? C_DIM : "", color ? C_RESET : "");
+    if (show_cmds && n > 0) {
+        rule(f, color);
+        fprintf(f, "%s%s%s\n", dim, show_cmds > 0
+                ? "ran = executed by vigil  see = check by hand  next = investigate  (hide: --no-commands)"
+                : "vigil top  explore a check     vigil --commands  learn the commands", rs);
+    }
 }
 
 /* ---- JSON ---------------------------------------------------------------- */
@@ -274,6 +370,12 @@ static void jdetails(FILE *f, const vg_result *r)
         fputs(",\"health\":", f); jstr(f, c->health);
         fprintf(f, ",\"running\":%s,\"oom_killed\":%s,", c->running ? "true" : "false",
                 c->oom_killed ? "true" : "false");
+        fputs("\"image\":", f); jstr(f, c->image);
+        fputs(",\"restart_policy\":", f); jstr(f, c->policy);
+        fputs(",\"started_at\":", f); jstr(f, c->started);
+        fputs(",\"ports\":", f); jstr(f, c->ports);
+        fputs(",\"mounts\":", f); jstr(f, c->mounts);
+        fputc(',', f);
         jkv(f, "restarts", c->restarts, 0); jkv(f, "exit_code", c->exit_code, 1);
         break;
     }
@@ -321,6 +423,10 @@ void report_json(FILE *f, const vg_result *r, int n, const char *host, time_t no
         jstr(f, r[i].name);
         fprintf(f, ",\"status\":\"%s\",\"message\":", vg_status_str(r[i].status));
         jstr(f, r[i].msg);
+        if (r[i].change[0]) {
+            fputs(",\"change\":", f);
+            jstr(f, r[i].change);
+        }
         fputs(",\"uptime_pct\":", f);
         if (r[i].uptime_pct >= 0)
             jnum(f, r[i].uptime_pct);

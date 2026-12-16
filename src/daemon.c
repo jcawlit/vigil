@@ -37,7 +37,7 @@ static void dlog(const char *fmt, ...)
     }
 }
 
-int daemon_cycle(const vg_config *cfg, vg_ctx *ctx, alert_table *at, hist_marks *marks, vg_result *res,
+int daemon_cycle(vg_config *cfg, vg_ctx *ctx, alert_table *at, hist_marks *marks, vg_result *res,
                  time_t now)
 {
     char host[128], hist[VG_PATH_MAX + 32], state[VG_PATH_MAX + 32];

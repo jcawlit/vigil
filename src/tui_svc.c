@@ -54,13 +54,10 @@ static void svc_panel(tui_screen *s, const svc_info *v)
     memset(&tmp, 0, sizeof tmp);
     char q[VG_NAME_MAX * 4 + 8];
     cmd_quote(v->name, q, sizeof q);
-    cmd_add(&tmp, VG_CMD_SEE, "state, recent log lines, process tree", "systemctl status %s", q);
-    cmd_add(&tmp, VG_CMD_SEE, "its last 50 log lines", "journalctl -u %s -n 50 --no-pager", q);
-    if (strcmp(v->active, "failed") == 0)
-        cmd_add(&tmp, VG_CMD_NEXT, "once fixed: clear the failed state", "sudo systemctl reset-failed %s", q);
-    else
-        cmd_add(&tmp, VG_CMD_SEE, "the raw fields behind this row",
-                "systemctl show -p ActiveState,SubState,MainPID,MemoryCurrent %s", q);
+    cmd_add(&tmp, VG_CMD_SEE, "Read Active and the last exit status", "systemctl status %s", q);
+    cmd_add(&tmp, VG_CMD_SEE, "Check startup configuration", "systemctl is-enabled %s", q);
+    cmd_add(&tmp, !strcmp(v->sub, "running") ? VG_CMD_SEE : VG_CMD_NEXT,
+            "Logs since boot", "journalctl -u %s -b -n 50 --no-pager", q);
     line_t *h = tui_panel_line(s);
     ln_esc(h, C_DIM);
     ln_fmt(h, " %s ", v->name);
@@ -75,18 +72,17 @@ void tui_view_systemd(tui_screen *s, const vg_result *row, const svc_info *v, in
 {
     char title[96];
     int count[SVC_NGROUPS] = {0};
-    for (int i = 0; i < nv; i++)
+    int running = 0;
+    for (int i = 0; i < nv; i++) {
         count[v[i].group]++;
-    snprintf(title, sizeof title, "SYSTEMD  %d running (%d yours)  %d failed", count[SVC_YOURS] + count[SVC_SYSTEM],
-             count[SVC_YOURS], count[SVC_FAILED]);
+        running += strcmp(v[i].sub, "running") == 0;
+    }
+    snprintf(title, sizeof title, "SYSTEMD  %d running  %d failed", running, count[SVC_FAILED]);
     tui_section_rule(s, title, "[q] close");
     if (show_cmds && row) {
         for (int i = 0; i < row->ncmds; i++)
             if (row->cmds[i].kind == VG_CMD_RAN)
                 tui_cmd_line(tui_line(s, -1), 3, &row->cmds[i]);
-        vg_cmd show = {VG_CMD_RAN, "one call for every unit listed here", ""};
-        snprintf(show.text, sizeof show.text, "systemctl show -p <fields> --no-pager UNIT...");
-        tui_cmd_line(tui_line(s, -1), 3, &show);
     }
     if (nv <= 0) {
         line_t *l = tui_line(s, -1);

@@ -203,7 +203,7 @@ void suite_docker_eval(void)
     CHECK_INT(eval("{\"State\":{\"Status\":\"running\",\"Running\":true,\"Health\":{\"Status\":\"unhealthy\"}}}", &r),
               VG_CRIT);
     CHECK_INT(eval("{\"State\":{\"Status\":\"running\",\"Running\":true},\"RestartCount\":9}", &r), VG_WARN);
-    CHECK_CONTAINS(r.msg, "crash-looping: 9 restarts");
+    CHECK_CONTAINS(r.msg, "9 restarts total");
     CHECK_INT(eval("{\"State\":{\"Status\":\"exited\",\"Running\":false,\"OOMKilled\":true,\"ExitCode\":137}}", &r),
               VG_CRIT);
     CHECK_CONTAINS(r.msg, "OOM-killed");
@@ -335,12 +335,29 @@ void suite_init(void)
     CHECK_NEAR(cfg.host.load_warn, 6.0, 1e-9);
     free(buf);
 
-    /* Zero-setup mode: discovery on this very machine must yield a valid config. */
-    static vg_config live;
-    char aerr[512] = "";
-    CHECK_INT(init_autoconfig(&live, aerr, sizeof aerr), 0);
-    CHECK_STR(aerr, "");
-    CHECK_INT(live.host.enabled, 1);
+    CHECK_INT(cfg.discover_disks, 1);
+    CHECK_INT(cfg.discover_docker, 1);
+    CHECK_INT(config_parse(&cfg, "[disk /]\nwarn_pct = 64\n[docker books]\ncontainer = audiobookshelf\n"
+                          "max_restarts = 9\n[backup nightly]\npath = /mnt/nightly\n", "t", err, sizeof err), 0);
+    init_merge(&cfg, m, n, names, 2);
+    CHECK_INT(cfg.ndisks, 4);
+    CHECK_INT(cfg.disks[0].warn_pct, 64);
+    CHECK_INT(cfg.disks[1].require_mount, 1);
+    CHECK_INT(cfg.ndockers, 2);
+    CHECK_STR(cfg.dockers[0].name, "books");
+    CHECK_INT(cfg.dockers[0].max_restarts, 9);
+    CHECK_STR(cfg.dockers[1].name, "jellyfin");
+    CHECK_INT(cfg.nbackups, 1);
+    init_merge(&cfg, NULL, 0, NULL, 0);
+    CHECK_INT(cfg.ndisks, 1);
+    CHECK_INT(cfg.ndockers, 1);
+    CHECK_INT(config_parse(&cfg, "[general]\ndiscover_docker=no\ndiscover_disks=no\n", "t", err, sizeof err), 0);
+    char de[64], ce[64];
+    init_refresh(&cfg, de, ce, sizeof de);
+    CHECK_INT(cfg.ndisks + cfg.ndockers, 0);
+    config_defaults(&cfg);
+    init_refresh(&cfg, de, ce, sizeof de);
+    CHECK_INT(config_validate(&cfg, "live", err, sizeof err), 0);
 }
 
 void suite_config_find(void)

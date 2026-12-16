@@ -33,8 +33,7 @@ void tui_focus(tui_screen *s, int lo, int hi);
 
 /* "   OK    name   detail  message      99.9% up"; selected rows get a marker. */
 void tui_check_row(tui_screen *s, const vg_result *r, int ref, int namew, int selected);
-/* "         see  $ df -h /  # note" lines for r's commands. */
-void tui_cmd_lines(tui_screen *s, const vg_result *r);
+void tui_check_panel(tui_screen *s, const vg_result *r, int show_cmds);
 void tui_section_rule(tui_screen *s, const char *title, const char *right);
 void tui_selected_mark(line_t *l, int selected); /* " ▸ " or "   " */
 void tui_cmd_line(line_t *l, int indent, const vg_cmd *c);
@@ -44,8 +43,7 @@ line_t *tui_panel_line(tui_screen *s);
 void tui_header(line_t hdr[3], int cols, const vg_result *res, int n, const char *host, int countdown, int busy);
 
 void tui_view_alerts(tui_screen *s, const vg_config *cfg);
-/* Every check in one section, always with its commands. */
-void tui_view_section(tui_screen *s, const vg_result *res, int n, int section, int show_cmds);
+void tui_view_check(tui_screen *s, const vg_result *r, int show_cmds);
 /* Service table: yours, failed, system. cursor indexes v[]. (tui_svc.c) */
 void tui_view_systemd(tui_screen *s, const vg_result *row, const svc_info *v, int nv, const char *err,
                       int cursor, int show_cmds);

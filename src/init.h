@@ -22,9 +22,9 @@ int init_parse_mounts(const char *text, mount_entry *out, int max);
 void init_write_config(FILE *f, const mount_entry *m, int nm, char names[][VG_NAME_MAX], int nn,
                        const char *docker_note, int ncpu);
 
-/* Build a config for this machine in memory (what `vigil init` would write)
- * and parse it into cfg. Lets vigil run with zero setup. 0 ok, -1 + err. */
-int init_autoconfig(vg_config *cfg, char *err, size_t errlen);
+/* Merge fresh observations into the explicit config before each run. */
+void init_merge(vg_config *cfg, const mount_entry *mounts, int nm, char names[][VG_NAME_MAX], int nn);
+void init_refresh(vg_config *cfg, char *disk_err, char *docker_err, size_t len);
 
 /* Command entry: out_path NULL -> stdout. Returns process exit code. */
 int init_main(const char *out_path, int force);

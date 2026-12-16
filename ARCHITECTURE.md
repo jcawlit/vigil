@@ -9,7 +9,7 @@ The aim is that any file can be read top to bottom in a few minutes. Data flows 
                               │            (each fills a fixed-size vg_result)
                           explain.c        (attaches "see"/"next" shell commands; checks add "ran")
                               ▼
-              runner_enrich: history.tsv ──> uptime %, days-to-full
+              runner_enrich: history.tsv ──> uptime %, days-to-full, changes since yesterday
                               │
         ┌─────────────────────┼───────────────────────────┐
      report.c              tui.c                       daemon.c
@@ -40,13 +40,13 @@ The aim is that any file can be read top to bottom in a few minutes. Data flows 
 | `explain.c` | Per-check "how do I see this myself" and "where do I look next" commands | all |
 | `history.c` | TSV append, load, rotate; time-weighted uptime | `history_parse_line`, `history_uptime_pct` |
 | `alert.c` | Notification state machine, `state.conf`, `alerts.log`, curl argv for webhooks | `alert_step`, `alert_build_cmd` |
-| `runner.c` | Runs checks in section order; history enrichment | n/a |
-| `report.c` | Aligned text + JSON; formatting helpers shared with the TUI | gauges, sizes, JSON shape |
+| `runner.c` | Refreshes discovery, runs checks in section order and compares historical readings | n/a |
+| `report.c` | Prioritized text, JSON in runner order and formatting shared with the TUI | gauges, sizes, JSON shape |
 | `tui_term.c` | Raw termios, alt screen, guaranteed restore, width-aware line builder | `tui_text_width` |
 | `tui.c` | Cursor, view switching (main / open / alerts), refresh, key loop | n/a |
-| `tui_views.c` | Screen model (body lines carry a ref so the cursor stays visible), header, check rows, alert log, generic open view | n/a |
+| `tui_views.c` | Screen model (body lines carry a ref so the cursor stays visible), header, check rows, alert log, pinned guide and scrollable check details | n/a |
 | `tui_svc.c` | SYSTEMD open view: service table and the pinned command panel | n/a |
-| `init.c` | `/proc/mounts` filtering (real fs, dedupe, `\040` unescape), config writer | `init_parse_mounts` (round-trips through the parser) |
+| `init.c` | `/proc/mounts` filtering (real fs, dedupe, `\040` unescape), config writer and runtime discovery | `init_merge`, `init_parse_mounts` (round-trips through the parser) |
 | `daemon.c` | Signal-driven loop; `daemon_cycle()` is a single testable iteration | `daemon_cycle` (temp-dir test) |
 | `main.c` | Argument parsing, command dispatch. The only file not linked into the tests. | n/a |
 
@@ -57,8 +57,7 @@ The aim is that any file can be read top to bottom in a few minutes. Data flows 
 - No heap inside configs or results. `vg_config` (~90 KB) and result arrays are allocated as single blocks and freed
   as single blocks.
 - Every heap allocation is local to one function and freed in it, or explicitly handed off with an ownership comment
-  (`docker_resp.raw`, `hist_db.pts`). There are 17 allocation sites in total: 16 `malloc`/`calloc`/`realloc` calls plus one `open_memstream`
-  (`grep -oE "\b(malloc|calloc|realloc|open_memstream)\(" src/*.c`).
+  (`docker_resp.raw`, `hist_db.pts`).
 - All string writes go through `snprintf` or `vg_strlcpy`; the codebase contains no `strcpy`, `sprintf`, `strcat`,
   `gets` or `system`. Truncation never splits a UTF-8 sequence (`json_str`, `json_escape`, TUI line builder).
 - Input-size caps: config 256 KB with 1 KB lines, Docker inspect 512 KB, container list 4 MB, HTTP headers 8 KB,
@@ -92,6 +91,13 @@ The aim is that any file can be read top to bottom in a few minutes. Data flows 
   all suites. Any sanitizer report aborts the run.
 
 ## Design choices
+
+- **Discovery supplements explicit checks.** At the start of each cycle, `init_refresh` replaces entries
+  tagged with line -1. Disk paths and Docker names or aliases already in the config take precedence.
+  Entries written by `vigil init` are explicit and persist when their targets disappear.
+- **Presentation order is separate from execution order.** The CLI and TUI use the same index array
+  to put critical, warning and skipped checks first. The TUI tracks the selected check by kind and
+  name across refreshes. JSON, history and alerts retain the runner order.
 
 - **One result type for everything.** Every check fills a `vg_result`: a status, a one-line `msg` explaining
   non-OK, a primary `metric` for history, and a detail union. Report, TUI, JSON, history and alerts all consume the

@@ -15,16 +15,16 @@
 
 static void usage(FILE *f)
 {
-    fputs("vigil " VIGIL_VERSION " - tiny watchdog for self-hosted Linux servers\n\n"
+    fputs("vigil " VIGIL_VERSION " - home server health checks and Linux command guide\n\n"
           "usage:\n"
           "  vigil        [-c <conf>] [--json]        check everything once (same as `vigil check`)\n"
-          "  vigil top    [-c <conf>] [--interval s]  live terminal dashboard\n"
-          "               [--no-commands]             hide the shell command shown under each check\n"
+          "  vigil top    [-c <conf>] [--interval s]  explore checks and commands\n"
+          "               [--commands|--no-commands]  show all shell commands or hide them (check/top)\n"
           "  vigil init   [-o <path>] [--force]       write a starter config for this host\n"
           "  vigil daemon [-c <conf>]                 monitor, record history, send alerts\n"
           "  vigil version\n\n"
           "config: -c <path>, ./vigil.conf, ~/.config/vigil/vigil.conf, /etc/vigil/vigil.conf;\n"
-          "        with none, vigil auto-detects disks and containers on this host\n"
+          "        disks and containers are also discovered automatically\n"
           "exit codes: 0 OK, 1 WARN, 2 CRIT, 3 config/usage error\n",
           f);
 }
@@ -87,18 +87,13 @@ static vg_config *load_config(const char *explicit_path)
         return NULL;
     }
     const char *path = config_find(explicit_path);
-    int rc = path ? config_load(cfg, path, err, sizeof err) : init_autoconfig(cfg, err, sizeof err);
-    if (rc != 0) {
+    if (!path)
+        config_defaults(cfg);
+    else if (config_load(cfg, path, err, sizeof err) != 0) {
         fprintf(stderr, "vigil: %s\n", err);
         free(cfg);
         return NULL;
     }
-    if (!path && isatty(STDERR_FILENO))
-        fprintf(stderr, "vigil: no config file, using auto-detected checks "
-                        "(customize: vigil init -o ~/.config/vigil/vigil.conf)\n");
-    if (!path && access(cfg->docker_socket, F_OK) == 0 && access(cfg->docker_socket, R_OK | W_OK) != 0)
-        fprintf(stderr, "vigil: containers not checked: %s is not accessible to you "
-                        "(run sudo vigil, or join the docker group)\n", cfg->docker_socket);
     return cfg;
 }
 
@@ -138,7 +133,7 @@ static int cmd_top(const opts *o)
     if (!cfg)
         return VG_EXIT_USAGE;
     int rc = tui_main(cfg, o->interval > 0 ? o->interval : (cfg->interval_sec < 5 ? cfg->interval_sec : 5),
-                      show_cmds(o, cfg));
+                      show_cmds(o, cfg) != 0);
     free(cfg);
     return rc;
 }

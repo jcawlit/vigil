@@ -28,7 +28,7 @@ static int fail(vstate *ps, const char *fmt, ...)
     return -1;
 }
 
-static int valid_container(const char *s)
+int config_valid_container(const char *s)
 {
     if (!*s)
         return 0;
@@ -70,7 +70,7 @@ int config_validate(const vg_config *c, const char *src, char *err, size_t errle
     }
     for (int i = 0; i < c->ndockers; i++) {
         ps->line = c->dockers[i].line;
-        if (!valid_container(c->dockers[i].container))
+        if (!config_valid_container(c->dockers[i].container))
             return fail(ps, "[docker %s] container may only contain letters, digits, '_', '.', '-'",
                         c->dockers[i].name);
     }

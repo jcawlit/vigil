@@ -288,7 +288,7 @@ void suite_smart(void)
     vg_result_init(&r, VG_K_SMART, "/dev/sdc");
     smart_evaluate(&sc, "Smartctl open device: /dev/sdc failed: Permission denied\n", 2, &r);
     CHECK_INT(r.status, VG_WARN);
-    CHECK_CONTAINS(r.msg, "run as root");
+    CHECK_CONTAINS(r.msg, "check read permissions");
 }
 
 /* ---- history ------------------------------------------------------------- */

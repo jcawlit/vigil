@@ -114,7 +114,7 @@ void suite_mock_docker(void)
     vg_strlcpy(sa.sun_path, sock, sizeof sa.sun_path);
     CHECK(lfd >= 0 && bind(lfd, (struct sockaddr *)&sa, sizeof sa) == 0 && listen(lfd, 8) == 0);
 
-    const int nconn = 5;
+    const int nconn = 8;
     pid_t pid = fork();
     if (pid == 0) {
         docker_server(lfd, nconn);
@@ -134,7 +134,7 @@ void suite_mock_docker(void)
     CHECK_INT(r.status, VG_CRIT);
     CHECK_INT(r.d.docker.restarts, 7);
     CHECK_CONTAINS(r.msg, "restarting");
-    CHECK_CONTAINS(r.msg, "crash-looping: 7 restarts");
+    CHECK_CONTAINS(r.msg, "7 restarts total");
 
     vg_docker_cfg ghost = {"ghost", "ghost", 3, 0};
     check_docker(&ghost, sock, &r);
@@ -150,6 +150,20 @@ void suite_mock_docker(void)
     CHECK_INT(docker_list_names(sock, names, 4, err, sizeof err), 2);
     CHECK_STR(names[0], "web");
     CHECK_STR(names[1], "crashy");
+
+    /* Runtime discovery uses the configured socket and honors aliases. */
+    static vg_config cfg;
+    vg_ctx ctx = {0};
+    vg_result found[4];
+    CHECK_INT(config_parse(&cfg, "[general]\ndiscover_disks=no\n[host]\nenabled=no\n"
+                          "[systemd]\nenabled=no\n[docker frontend]\ncontainer=web\n", "t", err, sizeof err), 0);
+    vg_strlcpy(cfg.docker_socket, sock, sizeof cfg.docker_socket);
+    CHECK_INT(runner_run(&cfg, &ctx, found, 4), 2);
+    CHECK_STR(found[0].name, "frontend");
+    CHECK_CONTAINS(found[0].cmds[0].text, sock);
+    CHECK_INT(found[0].status, VG_OK);
+    CHECK_STR(found[1].name, "crashy");
+    CHECK_INT(found[1].status, VG_CRIT);
 
     int st = -1;
     CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
@@ -289,6 +303,7 @@ void suite_daemon(void)
     CHECK_INT(vg_mkdir_p(bdir, 0755), 0);
 
     config_defaults(&g_dcfg);
+    g_dcfg.discover_disks = g_dcfg.discover_docker = 0;
     g_dcfg.host.enabled = 0;
     g_dcfg.systemd.enabled = 0; /* keep the test independent of this machine's units */
     g_dcfg.alert_cooldown_sec = 0;

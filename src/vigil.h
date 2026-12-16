@@ -17,7 +17,7 @@
 #define VG_PATH_MAX    512  /* filesystem paths and URLs */
 #define VG_KEY_MAX     (VG_NAME_MAX + 16)
 #define VG_MAX_ITEMS   32   /* max sections per check type */
-#define VG_MAX_RESULTS (2 + 6 * VG_MAX_ITEMS)
+#define VG_MAX_RESULTS (4 + 6 * VG_MAX_ITEMS) /* host, systemd, two discovery errors */
 #define VG_CMD_MAX     200  /* one shell command line shown to the user */
 #define VG_MAX_CMDS    3    /* commands attached to one result */
 
@@ -57,6 +57,8 @@ typedef struct {
     char state[24];       /* running, exited, restarting, ... */
     char health[24];      /* healthy, unhealthy, starting, or "" */
     int running, oom_killed, restarts, exit_code;
+    char image[128], policy[32], started[40];
+    char ports[160], mounts[256];
 } vg_docker_detail;
 
 typedef struct {
@@ -102,6 +104,7 @@ typedef struct {
     vg_status status;
     char name[VG_NAME_MAX];
     char msg[VG_MSG_MAX];  /* why it is not OK (empty when OK) */
+    char change[80];       /* optional comparison with a reading near 24h ago */
     int has_detail;        /* detail union below is populated */
     double metric;         /* primary value recorded to history */
     double uptime_pct;     /* from history; < 0 when unknown */

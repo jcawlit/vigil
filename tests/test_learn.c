@@ -7,6 +7,9 @@
 #include "explain.h"
 #include "json.h"
 #include "report.h"
+#include "runner.h"
+#include "tui_views.h"
+#include "check_docker.h"
 #include "svc.h"
 #include "util.h"
 
@@ -122,13 +125,16 @@ void suite_systemd(void)
     CHECK_INT(r.status, VG_WARN);
     CHECK_INT(r.d.systemd.nignored, 3);
     CHECK_CONTAINS(r.msg, "not running: nginx");
+    CHECK_STR(r.cmds[0].text, "systemctl status nginx.service");
+    CHECK_STR(r.cmds[1].text, "journalctl -u nginx.service -b -n 50 --no-pager");
     CHECK(strstr(r.msg, "mysql") == NULL);
     CHECK(strstr(r.msg, "logrotate") == NULL);
 
     vg_result_init(&r, VG_K_SYSTEMD, "services");
     systemd_evaluate(&c, "", 127, &r);
     CHECK_INT(r.status, VG_SKIP);
-    CHECK_CONTAINS(r.msg, "not a systemd system");
+    CHECK_CONTAINS(r.msg, "systemctl not found");
+    CHECK_STR(r.cmds[0].text, "ps -p 1 -o comm=");
 
     vg_result_init(&r, VG_K_SYSTEMD, "services");
     systemd_evaluate(&c, "System has not been booted with systemd as init system (PID 1).\nmore", 1, &r);
@@ -305,12 +311,12 @@ void suite_explain(void)
     vg_result_add(&r, VG_WARN, "/run/d.sock: permission denied (run as root or join the docker group)");
     explain_docker(&dc, "/run/d.sock", &r);
     CHECK_INT(r.ncmds, 3);
-    CHECK_STR(r.cmds[0].text, "docker inspect --format '{{.State.Status}} restarts={{.RestartCount}}' jellyfin");
+    CHECK_STR(r.cmds[0].text, "docker -H unix:///run/d.sock inspect --format '{{.State.Status}} restarts={{.RestartCount}}' jellyfin");
     CHECK_STR(r.cmds[1].text, "ls -l /run/d.sock");
     vg_result_init(&r, VG_K_DOCKER, "jellyfin");
     vg_result_add(&r, VG_CRIT, "exited (code 137)");
     explain_docker(&dc, "/run/d.sock", &r);
-    CHECK_STR(r.cmds[1].text, "docker logs --tail 50 jellyfin");
+    CHECK_STR(r.cmds[1].text, "docker -H unix:///run/d.sock logs --tail 50 jellyfin");
 
     /* http:// is probed natively -> "see" curl; https:// already has "ran". */
     vg_http_cfg hc;
@@ -342,7 +348,7 @@ void suite_explain(void)
     vg_result_init(&r, VG_K_SMART, "/dev/sda");
     vg_result_add(&r, VG_SKIP, "smartctl not installed (apt install smartmontools)");
     explain_smart(&sc, &r);
-    CHECK_STR(r.cmds[0].text, "sudo apt install smartmontools");
+    CHECK_STR(r.cmds[0].text, "command -v smartctl");
 }
 
 void suite_report_cmds(void)
@@ -360,9 +366,9 @@ void suite_report_cmds(void)
         return;
     report_text(f, r, 2, "box", 1700000000, 0, 1);
     char *txt = slurp(f);
-    CHECK_CONTAINS(txt, "        see  $ df -h /  # size, used and free space");
+    CHECK_CONTAINS(txt, "        see  $ df -h /  # Avail shows usable space");
     CHECK_CONTAINS(txt, "        next $ journalctl -u nginx.service -b -n 50 --no-pager");
-    CHECK_CONTAINS(txt, "SYSTEMD");
+    CHECK_CONTAINS(txt, "[systemd]");
     CHECK_CONTAINS(txt, "1 failed: nginx.service");
     CHECK_CONTAINS(txt, "hide: --no-commands");
     free(txt);
@@ -410,10 +416,124 @@ void suite_report_cmds(void)
     CHECK_STR(cfg.systemd.ignore, "a, b.timer");
     CHECK_STR(cfg.systemd.level, "crit");
     CHECK_INT(config_parse(&cfg, "", "t", err, sizeof err), 0);
-    CHECK_INT(cfg.show_commands, 1);
+    CHECK_INT(cfg.show_commands, -1);
     CHECK_STR(cfg.systemd.level, "warn");
     CHECK_INT(config_parse(&cfg, "[systemd]\nlevel = loud\n", "t", err, sizeof err), -1);
     CHECK_CONTAINS(err, "level must be warn or crit");
     CHECK_INT(config_parse(&cfg, "[systemd x]\n", "t", err, sizeof err), -1);
     CHECK_CONTAINS(err, "does not take a name");
+}
+
+void suite_guidance(void)
+{
+    char dir[256], path[320], err[128];
+    static vg_config cfg;
+    CHECK(tmpdir_new(dir, sizeof dir) != NULL);
+    CHECK_INT(config_parse(&cfg, "[disk /data]\n", "t", err, sizeof err), 0);
+    vg_strlcpy(cfg.state_dir, dir, sizeof cfg.state_dir);
+    runner_state_path(&cfg, "history.tsv", path, sizeof path);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (!f)
+        return;
+    fputs("100000\tdisk:/data\t0\t100\n143200\tdisk:/data\t0\t101\n"
+          "180000\tdisk:/data\t2\t-1\n186000\tdisk:/data\t0\t102\n"
+          "100000\tdocker:web\t0\t1\n100000\tdocker:reset\t0\t8\n"
+          "50000\tdocker:old\t0\t0\n", f);
+    fclose(f);
+
+    vg_result r[6];
+    vg_result_init(&r[0], VG_K_DISK, "/data");
+    r[0].has_detail = 1;
+    r[0].d.disk.free_gb = 4;
+    r[0].metric = r[0].d.disk.used_gb = 102;
+    explain_disk(&cfg.disks[0], &r[0]);
+    CHECK_INT(r[0].ncmds, 1);
+    vg_result_init(&r[1], VG_K_SMART, "/dev/sda");
+    vg_result_add(&r[1], VG_SKIP, "no smartctl");
+    vg_result_init(&r[2], VG_K_BACKUP, "nightly");
+    vg_result_add(&r[2], VG_CRIT, "no backup files found");
+    const char *names[] = {"web", "reset", "old"};
+    const char *inspect = "{\"State\":{\"Running\":true,\"Status\":\"running\",\"StartedAt\":\"2026-01-01\"},"
+                          "\"RestartCount\":2,\"Config\":{\"Image\":\"web:latest\",\"Env\":[\"PRIVATE=1\"]},"
+                          "\"Mounts\":[{\"Source\":\"/app/data\",\"Destination\":\"/data\"}],"
+                          "\"HostConfig\":{\"RestartPolicy\":{\"Name\":\"always\"}},"
+                          "\"NetworkSettings\":{\"Ports\":{\"53/udp\":null,\"80/tcp\":["
+                          "{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"8000\"},"
+                          "{\"HostIp\":\"::\",\"HostPort\":\"80\"}]}}}";
+    for (int i = 0; i < 3; i++) {
+        vg_result_init(&r[3+i], VG_K_DOCKER, names[i]);
+        CHECK_INT(docker_eval_inspect(inspect, strlen(inspect), 3, &r[3+i]), 0);
+    }
+    runner_enrich(&cfg, r, 6, 186400);
+    CHECK_INT(r[0].status, VG_WARN);
+    CHECK_CONTAINS(r[0].msg, "projected full");
+    CHECK_INT(r[0].ncmds, 2);
+    CHECK_CONTAINS(report_first_cmd(&r[0])->text, "du -xh");
+    CHECK_STR(r[0].change, "+2.0 GB used vs yesterday");
+    CHECK_STR(r[3].change, "+1 restart vs yesterday");
+    CHECK_STR(r[4].change, "");
+    CHECK_STR(r[5].change, "");
+    CHECK_STR(r[3].d.docker.image, "web:latest");
+    CHECK_STR(r[3].d.docker.policy, "always");
+    CHECK_STR(r[3].d.docker.started, "2026-01-01");
+    CHECK_STR(r[3].d.docker.mounts, "/app/data -> /data");
+    CHECK_STR(r[3].d.docker.ports, "127.0.0.1:8000 -> 80/tcp, [::]:80 -> 80/tcp");
+    tmpdir_remove(dir);
+
+    int order[6];
+    report_order(r, 6, order);
+    CHECK_INT(order[0], 2);
+    CHECK_INT(order[1], 0);
+    CHECK_INT(order[2], 1);
+    CHECK_INT(order[3], 3);
+    f = tmpfile();
+    CHECK(f != NULL);
+    if (!f)
+        return;
+    report_text(f, r, 6, "box", 186400, 0, -1);
+    char *text = slurp(f);
+    CHECK_CONTAINS(text, "1 crit  1 warn  1 skip  3 ok");
+    CHECK_CONTAINS(text, "NEEDS ATTENTION");
+    CHECK_CONTAINS(text, "NOT CHECKED");
+    CHECK_CONTAINS(text, "4.0 GB free");
+    CHECK_CONTAINS(text, "next $ sudo du");
+    CHECK(text && !strstr(text, "df -h"));
+    free(text);
+
+    static tui_screen screen;
+    line_t header[3];
+    tui_header(header, 80, r, 6, "box", 1, 0);
+    CHECK_CONTAINS(header[2].b, "1 crit  1 warn  1 skip  3 ok");
+    tui_screen_reset(&screen, 80);
+    tui_check_panel(&screen, &r[0], 1);
+    CHECK_CONTAINS(screen.panel[1].b, "stop writes");
+    CHECK_CONTAINS(screen.panel[2].b, "du -xh");
+    tui_screen_reset(&screen, 32);
+    tui_view_check(&screen, &r[0], 1);
+    int full = 0, hidden = 1;
+    for (int i = 0; i < screen.nbody; i++) {
+        CHECK(screen.body[i].cols <= 32);
+        full |= strstr(screen.body[i].b, "tail -n 10") != NULL;
+    }
+    CHECK(full);
+    tui_screen_reset(&screen, 80);
+    tui_view_check(&screen, &r[0], 0);
+    for (int i = 0; i < screen.nbody; i++)
+        if (strstr(screen.body[i].b, "$ "))
+            hidden = 0;
+    CHECK(hidden);
+
+    f = tmpfile();
+    CHECK(f != NULL);
+    if (!f)
+        return;
+    report_json(f, &r[3], 1, "box", 186400);
+    text = slurp(f);
+    json_tok tokens[128];
+    json_doc d;
+    CHECK(text && json_parse(&d, text, strlen(text), tokens, 128) > 0);
+    CHECK_CONTAINS(text, "\"restart_policy\":\"always\"");
+    CHECK(text && !strstr(text, "PRIVATE"));
+    free(text);
 }

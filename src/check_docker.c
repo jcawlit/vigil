@@ -87,6 +87,70 @@ static int get_bool(const json_doc *d, const char *path)
     return b;
 }
 
+/* Keep bounded, printable summaries of metadata already in inspect.
+ * Never copy the environment, labels or command line. */
+static void printable(char *s)
+{
+    for (; *s; s++)
+        if ((unsigned char)*s < 32 || *s == 127)
+            *s = '?';
+}
+
+static void add_mapping(char *buf, size_t cap, char *from, char *to)
+{
+    if (!*from || !*to)
+        return;
+    printable(from);
+    printable(to);
+    size_t used = strlen(buf);
+    if (used + strlen(from) + strlen(to) + 10 >= cap) {
+        if (used + 4 <= cap && !strstr(buf, "..."))
+            vg_strlcpy(buf + used, "...", cap - used);
+        return;
+    }
+    snprintf(buf + used, cap - used, "%s%s -> %s", used ? ", " : "", from, to);
+}
+
+static void inspect_details(const json_doc *d, vg_docker_detail *c)
+{
+    get_str(d, "Config.Image", c->image, sizeof c->image);
+    get_str(d, "HostConfig.RestartPolicy.Name", c->policy, sizeof c->policy);
+    if (c->running)
+        get_str(d, "State.StartedAt", c->started, sizeof c->started);
+    printable(c->image);
+    printable(c->policy);
+    printable(c->started);
+    int mounts = json_get(d, 0, "Mounts");
+    if (mounts >= 0 && d->toks[mounts].type == JSON_ARRAY) {
+        int item = mounts + 1;
+        for (int i = 0; i < d->toks[mounts].size; i++, item = json_skip(d, item)) {
+            char src[256], dest[256];
+            if (!json_str(d, json_get(d, item, "Source"), src, sizeof src) &&
+                !json_str(d, json_get(d, item, "Destination"), dest, sizeof dest))
+                add_mapping(c->mounts, sizeof c->mounts, src, dest);
+        }
+    }
+    int ports = json_path(d, 0, "NetworkSettings.Ports");
+    if (ports < 0 || d->toks[ports].type != JSON_OBJECT)
+        return;
+    int k = ports + 1;
+    for (int i = 0; i < d->toks[ports].size; i++, k = json_skip(d, k + 1)) {
+        char dest[32];
+        if (json_str(d, k, dest, sizeof dest) || d->toks[k + 1].type != JSON_ARRAY)
+            continue;
+        int item = k + 2;
+        for (int j = 0; j < d->toks[k + 1].size; j++, item = json_skip(d, item)) {
+            char port[16], ip[64] = "", src[96];
+            if (json_str(d, json_get(d, item, "HostPort"), port, sizeof port))
+                continue;
+            (void)json_str(d, json_get(d, item, "HostIp"), ip, sizeof ip);
+            snprintf(src, sizeof src, "%s%s%s%s", strchr(ip, ':') ? "[" : "", ip,
+                     strchr(ip, ':') ? "]:" : *ip ? ":" : "", port);
+            add_mapping(c->ports, sizeof c->ports, src, dest);
+        }
+    }
+}
+
 int docker_eval_inspect(const char *json, size_t len, int max_restarts, vg_result *r)
 {
     int cap = 8192;
@@ -106,6 +170,9 @@ int docker_eval_inspect(const char *json, size_t len, int max_restarts, vg_resul
     c->oom_killed = get_bool(&d, "State.OOMKilled");
     c->exit_code = get_int(&d, "State.ExitCode");
     c->restarts = get_int(&d, "RestartCount");
+    printable(c->state);
+    printable(c->health);
+    inspect_details(&d, c);
     free(toks);
 
     r->has_detail = 1;
@@ -125,14 +192,14 @@ int docker_eval_inspect(const char *json, size_t len, int max_restarts, vg_resul
     else if (strcmp(c->health, "starting") == 0)
         vg_result_add(r, VG_WARN, "healthcheck starting");
     if (c->restarts > max_restarts)
-        vg_result_add(r, VG_WARN, "crash-looping: %d restarts (max %d)", c->restarts, max_restarts);
+        vg_result_add(r, VG_WARN, "%d restarts total (max %d)", c->restarts, max_restarts);
     return 0;
 }
 
 static void socket_hint(vg_result *r, const char *sock_path, const char *err)
 {
     if (strstr(err, "Permission denied"))
-        vg_result_add(r, VG_WARN, "%s: permission denied (run as root or join the docker group)", sock_path);
+        vg_result_add(r, VG_WARN, "%s: permission denied", sock_path);
     else if (strstr(err, "No such file"))
         vg_result_add(r, VG_CRIT, "%s not found (is docker running?)", sock_path);
     else
@@ -142,6 +209,7 @@ static void socket_hint(vg_result *r, const char *sock_path, const char *err)
 void check_docker(const vg_docker_cfg *c, const char *sock_path, vg_result *r)
 {
     vg_result_init(r, VG_K_DOCKER, c->name);
+    r->metric = -1;
     char path[VG_NAME_MAX + 32], err[160];
     snprintf(path, sizeof path, "/containers/%s/json", c->container);
     docker_resp resp;
@@ -174,11 +242,13 @@ int docker_list_names(const char *sock_path, char names[][VG_NAME_MAX], int max,
     if (toks && json_parse(&d, resp.body, resp.body_len, toks, cap) > 0 && toks[0].type == JSON_ARRAY) {
         count = 0;
         for (int i = 0; i < toks[0].size && count < max; i++) {
-            char nm[VG_NAME_MAX];
+            char nm[VG_NAME_MAX + 2];
             int item = json_index(&d, 0, i);
             if (json_str(&d, json_path(&d, item, "Names.0"), nm, sizeof nm) != 0)
                 continue;
-            vg_strlcpy(names[count++], nm[0] == '/' ? nm + 1 : nm, VG_NAME_MAX);
+            const char *name = nm[0] == '/' ? nm + 1 : nm;
+            if (strlen(name) < VG_NAME_MAX && config_valid_container(name))
+                vg_strlcpy(names[count++], name, VG_NAME_MAX);
         }
     } else {
         snprintf(err, errlen, "could not parse container list");

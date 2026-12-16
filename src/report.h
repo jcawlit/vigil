@@ -26,8 +26,14 @@ const char *report_status_color(vg_status s);
 const char *report_section(vg_kind k);
 int report_section_index(vg_kind k);
 
+/* Text and top share presentation order. JSON and history keep runner order. */
+void report_order(const vg_result *r, int n, int *order);
+const char *report_group(const vg_result *r);
+void report_summary(char *buf, size_t len, const vg_result *r, int n);
+const vg_cmd *report_first_cmd(const vg_result *r);
 void report_gauge(char *buf, size_t len, double pct, int width);
 void report_size(char *buf, size_t len, double gb);
+void report_reading(const vg_result *r, char *b, size_t len);
 void report_detail(const vg_result *r, char *buf, size_t len);
 
 /* Print r's commands, one per line: "<indent>see $ df -h /  # note". */

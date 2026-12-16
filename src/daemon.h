@@ -14,7 +14,7 @@
 
 /* One full cycle: run checks, enrich, record history, evaluate + dispatch
  * alerts, persist state. res must hold VG_MAX_RESULTS. Returns result count. */
-int daemon_cycle(const vg_config *cfg, vg_ctx *ctx, alert_table *at, hist_marks *marks, vg_result *res,
+int daemon_cycle(vg_config *cfg, vg_ctx *ctx, alert_table *at, hist_marks *marks, vg_result *res,
                  time_t now);
 
 /* Runs until signalled. Returns a process exit code. */

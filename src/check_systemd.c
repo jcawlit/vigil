@@ -146,13 +146,15 @@ static void check_watched(const vg_systemd_cfg *c, const sd_unit *u, int n, char
 void systemd_evaluate(const vg_systemd_cfg *c, const char *output, int exit_status, vg_result *r)
 {
     if (exit_status == 127) {
-        vg_result_add(r, VG_SKIP, "systemctl not found (not a systemd system)");
+        vg_result_add(r, VG_SKIP, "systemctl not found");
+        cmd_add(r, VG_CMD_NEXT, "Check which program started the system", "ps -p 1 -o comm=");
         return;
     }
     if (exit_status != 0) {
         size_t n = strcspn(output, "\n");
         vg_result_add(r, VG_SKIP, "systemctl exit %d%s%.*s", exit_status, n ? ": " : "", (int)(n > 120 ? 120 : n),
                       output);
+        cmd_add(r, VG_CMD_NEXT, "Check whether PID 1 is systemd", "ps -p 1 -o comm=");
         return;
     }
     static sd_unit units[SYSTEMD_MAX_UNITS];
@@ -183,11 +185,18 @@ void systemd_evaluate(const vg_systemd_cfg *c, const char *output, int exit_stat
         vg_result_add(r, st, "%d failed: %s", d->nfailed, failed);
     if (nmissing > 0)
         vg_result_add(r, st, "not running: %s", missing);
-    if (d->nfailed > 0) {
-        char q[VG_NAME_MAX * 4 + 8];
-        cmd_quote(units[first_failed].name, q, sizeof q);
-        cmd_add(r, VG_CMD_NEXT, "its state and newest log lines", "systemctl status %s", q);
-        cmd_add(r, VG_CMD_NEXT, "its log since boot (why it failed)", "journalctl -u %s -b -n 50 --no-pager", q);
+    if (d->nfailed > 0 || nmissing > 0) {
+        char q[(VG_NAME_MAX + 8) * 4 + 8], name[VG_NAME_MAX + 8];
+        if (first_failed >= 0)
+            vg_strlcpy(name, units[first_failed].name, sizeof name);
+        else {
+            size_t len = strcspn(missing, ",");
+            snprintf(name, sizeof name, "%.*s%s", (int)len, missing, memchr(missing, '.', len) ? "" : ".service");
+        }
+        cmd_quote(name, q, sizeof q);
+        cmd_add(r, VG_CMD_NEXT, "Read Active and the last exit status", "systemctl status %s", q);
+        cmd_add(r, VG_CMD_NEXT, "-u selects the unit and -b limits logs to this boot",
+                "journalctl -u %s -b -n 50 --no-pager", q);
     } else {
         cmd_add(r, VG_CMD_SEE, "just the running services", "systemctl list-units --type=service --state=running");
     }

@@ -12,6 +12,6 @@
 /* Visible width of a UTF-8 string (continuation bytes don't count). Pure. */
 int tui_text_width(const char *s);
 
-int tui_main(const vg_config *cfg, int interval_sec, int show_cmds);
+int tui_main(vg_config *cfg, int interval_sec, int show_cmds);
 
 #endif

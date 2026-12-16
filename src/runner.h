@@ -17,7 +17,7 @@ typedef struct {
     vg_cpu_sample cpu; /* carried between runs for CPU % */
 } vg_ctx;
 
-int runner_run(const vg_config *cfg, vg_ctx *ctx, vg_result *out, int max);
+int runner_run(vg_config *cfg, vg_ctx *ctx, vg_result *out, int max);
 void runner_enrich(const vg_config *cfg, vg_result *r, int n, time_t now);
 void runner_state_path(const vg_config *cfg, const char *file, char *buf, size_t len);
 

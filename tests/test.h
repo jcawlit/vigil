@@ -91,6 +91,7 @@ void suite_svc(void);
 void suite_cmd(void);
 void suite_explain(void);
 void suite_report_cmds(void);
+void suite_guidance(void);
 void suite_exec(void);
 void suite_mock_docker(void);
 void suite_mock_net(void);

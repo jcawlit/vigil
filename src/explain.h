@@ -13,6 +13,7 @@
 #include "config.h"
 #include "vigil.h"
 
+const char *explain_insight(const vg_result *r);
 void explain_host(vg_result *r);
 void explain_disk(const vg_disk_cfg *c, vg_result *r);
 void explain_docker(const vg_docker_cfg *c, const char *sock_path, vg_result *r);

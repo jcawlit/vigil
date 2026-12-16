@@ -22,6 +22,7 @@ static line_t g_hdr[3], g_ftr;
 static tui_screen g_scr;
 static vg_result g_res[VG_MAX_RESULTS];
 static int g_nres;
+static int g_order[VG_MAX_RESULTS];
 static svc_info g_svc[SVC_MAX];
 static int g_nsvc;
 static char g_svc_err[128];
@@ -31,7 +32,7 @@ typedef enum { V_MAIN, V_ALERTS, V_OPEN } view_t;
 typedef struct {
     view_t view;
     int filter, show_cmds, scroll;
-    int cursor;     /* result index selected in V_MAIN */
+    int cursor;     /* position in g_order */
     int open_sec;   /* section shown in V_OPEN */
     int svc_cursor; /* service selected in the SYSTEMD open view */
 } ui_t;
@@ -48,91 +49,61 @@ static void on_signal(int sig)
 
 static void build_footer(int cols, const ui_t *u)
 {
-    int c[4] = {0};
-    for (int i = 0; i < g_nres; i++)
-        c[g_res[i].status]++;
     line_t *l = &g_ftr;
     ln_init(l, cols);
     ln_esc(l, C_DIM);
-    const char *cmds = u->show_cmds ? "hide" : "show";
     if (u->view == V_MAIN)
-        ln_fmt(l, " [j/k] move  [o] open  [f] %s  [a] alerts  [c] %s commands  [r] refresh  [q] quit",
-               u->filter ? "show all" : "only issues", cmds);
+        ln_fmt(l, " [j/k] move [o] details [f] %s [c] commands [a] alerts [r] refresh [q] quit",
+               u->filter ? "all" : "issues");
     else
-        ln_fmt(l, " [j/k] move  [c] %s commands  [r] refresh  [q] close", cmds);
+        ln_fmt(l, " [j/k] %s  [c] commands  [r] refresh  [q] close",
+               u->view == V_OPEN && u->open_sec == SECTION_SYSTEMD ? "move" : "scroll");
     ln_esc(l, C_RESET);
-    char sum[64];
-    snprintf(sum, sizeof sum, "%d ok  %d warn  %d crit", c[VG_OK] + c[VG_SKIP], c[VG_WARN], c[VG_CRIT]);
-    if (l->cols + tui_text_width(sum) + 2 < cols) {
-        ln_pad(l, cols - tui_text_width(sum) - 1);
-        ln_esc(l, c[VG_CRIT] ? C_CRIT : c[VG_WARN] ? C_WARN : C_OK);
-        ln_text(l, sum);
-        ln_esc(l, C_RESET);
-    }
 }
 
-/* ---- main view ------------------------------------------------------------- */
-
-static int visible(const ui_t *u, int i)
+static const vg_result *selected(const ui_t *u)
 {
-    return !(u->filter && (g_res[i].status == VG_OK || g_res[i].status == VG_SKIP));
+    if (u->cursor < 0 || u->cursor >= g_nres)
+        return NULL;
+    const vg_result *r = &g_res[g_order[u->cursor]];
+    return u->filter && r->status == VG_OK ? NULL : r;
 }
 
-/* Move the cursor to the next (dir +1) or previous (-1) visible check. */
-static void move_cursor(ui_t *u, int dir)
+static int last_visible(const ui_t *u)
 {
-    for (int i = u->cursor + dir; i >= 0 && i < g_nres; i += dir)
-        if (visible(u, i)) {
-            u->cursor = i;
-            return;
-        }
-}
-
-static void fix_cursor(ui_t *u)
-{
-    if (u->cursor >= g_nres)
-        u->cursor = g_nres - 1;
-    if (u->cursor < 0)
-        u->cursor = 0;
-    if (g_nres > 0 && !visible(u, u->cursor)) {
-        move_cursor(u, 1);
-        if (!visible(u, u->cursor))
-            move_cursor(u, -1);
-    }
+    int i = g_nres - 1;
+    while (u->filter && i >= 0 && g_res[g_order[i]].status == VG_OK)
+        i--;
+    return i;
 }
 
 static void build_main(const ui_t *u)
 {
-    int namew = 8, last_sec = -1, shown = 0;
-    for (int i = 0; i < g_nres; i++) {
-        int w = tui_text_width(g_res[i].name);
-        if (w > namew)
-            namew = w > 22 ? 22 : w;
-    }
-    for (int i = 0; i < g_nres; i++) {
-        if (!visible(u, i))
-            continue;
-        int sec = report_section_index(g_res[i].kind);
-        if (sec != last_sec) {
-            if (last_sec >= 0)
-                tui_line(&g_scr, -1);
-            tui_section_rule(&g_scr, report_section(g_res[i].kind), NULL);
-            last_sec = sec;
+    const char *last = "";
+    int end = last_visible(u), namew = 8;
+    for (int i = 0; i <= end; i++) {
+        const vg_result *r = &g_res[g_order[i]];
+        const char *group = report_group(r);
+        if (strcmp(last, group)) {
+            tui_section_rule(&g_scr, group, NULL);
+            last = group;
+            namew = 8;
+            for (int j = i; j <= end && !strcmp(group, report_group(&g_res[g_order[j]])); j++) {
+                int w = tui_text_width(g_res[g_order[j]].name);
+                if (w > namew)
+                    namew = w > 22 ? 22 : w;
+            }
         }
         int at = g_scr.nbody;
-        tui_check_row(&g_scr, &g_res[i], i, namew, i == u->cursor);
-        if (u->show_cmds)
-            tui_cmd_lines(&g_scr, &g_res[i]);
+        tui_check_row(&g_scr, r, i, namew, i == u->cursor);
         if (i == u->cursor)
-            tui_focus(&g_scr, at > 0 && g_scr.ref[at - 1] < 0 ? at - 1 : at, g_scr.nbody - 1);
-        shown++;
+            tui_focus(&g_scr, at, g_scr.nbody - 1);
     }
-    if (shown == 0) {
-        line_t *l = tui_line(&g_scr, -1);
-        ln_esc(l, C_OK);
-        ln_text(l, u->filter ? "   all clear - no issues" : "   no checks configured");
-        ln_esc(l, C_RESET);
-    }
+    if (end < 0)
+        ln_text(tui_line(&g_scr, -1), g_nres ? "   All checks passed" : "   No checks configured");
+    const vg_result *current = selected(u);
+    if (current)
+        tui_check_panel(&g_scr, current, u->show_cmds);
 }
 
 /* ---- screen ---------------------------------------------------------------- */
@@ -141,6 +112,8 @@ static void flush_screen(int rows, ui_t *u)
 {
     static char out[512 * 1024];
     size_t o = 0;
+    if (rows < 5 + g_scr.npanel)
+        g_scr.npanel = 0;
     int body_rows = rows - 4 - g_scr.npanel;
     if (body_rows < 1)
         body_rows = 1;
@@ -198,7 +171,7 @@ static void draw(const vg_config *cfg, const char *host, int countdown, int busy
     else if (u->view == V_OPEN && u->open_sec == SECTION_SYSTEMD)
         tui_view_systemd(&g_scr, systemd_row(), g_svc, g_nsvc, g_svc_err, u->svc_cursor, u->show_cmds);
     else if (u->view == V_OPEN)
-        tui_view_section(&g_scr, g_res, g_nres, u->open_sec, u->show_cmds);
+        tui_view_check(&g_scr, selected(u), u->show_cmds);
     else
         build_main(u);
     build_footer(cols, u);
@@ -222,11 +195,31 @@ static void load_services(const vg_config *cfg, ui_t *u)
             u->svc_cursor = i;
 }
 
-static void refresh(const vg_config *cfg, vg_ctx *ctx, ui_t *u)
+static void refresh(vg_config *cfg, vg_ctx *ctx, ui_t *u)
 {
+    /* Follow the same check through severity changes and rediscovery. */
+    char keep[VG_KEY_MAX] = "";
+    if (selected(u))
+        vg_result_key(selected(u), keep, sizeof keep);
     g_nres = runner_run(cfg, ctx, g_res, VG_MAX_RESULTS);
     runner_enrich(cfg, g_res, g_nres, time(NULL));
-    fix_cursor(u);
+    report_order(g_res, g_nres, g_order);
+    u->cursor = 0;
+    int found = 0;
+    int end = last_visible(u);
+    for (int i = 0; keep[0] && i <= end; i++) {
+        char key[VG_KEY_MAX];
+        vg_result_key(&g_res[g_order[i]], key, sizeof key);
+        if (!strcmp(key, keep)) {
+            u->cursor = i;
+            found = 1;
+            break;
+        }
+    }
+    if (!found && u->view == V_OPEN) {
+        u->view = V_MAIN;
+        u->scroll = 0;
+    }
     if (u->view == V_OPEN && u->open_sec == SECTION_SYSTEMD)
         load_services(cfg, u);
 }
@@ -248,9 +241,9 @@ static void on_key(const vg_config *cfg, ui_t *u, char k, int *want_refresh)
         u->scroll = 0;
         break;
     case 'o': case 'O': case '\r': case '\n':
-        if (u->view == V_MAIN && g_nres > 0) {
+        if (u->view == V_MAIN && selected(u)) {
             u->view = V_OPEN;
-            u->open_sec = report_section_index(g_res[u->cursor].kind);
+            u->open_sec = report_section_index(selected(u)->kind);
             u->scroll = 0;
             if (u->open_sec == SECTION_SYSTEMD) {
                 u->svc_cursor = 0;
@@ -260,17 +253,19 @@ static void on_key(const vg_config *cfg, ui_t *u, char k, int *want_refresh)
         }
         break;
     case 'j':
-        if (u->view == V_MAIN)
-            move_cursor(u, 1);
-        else if (systemd_open && u->svc_cursor + 1 < g_nsvc)
+        if (u->view == V_MAIN) {
+            if (u->cursor < last_visible(u))
+                u->cursor++;
+        } else if (systemd_open && u->svc_cursor + 1 < g_nsvc)
             u->svc_cursor++;
         else if (!systemd_open)
             u->scroll++;
         break;
     case 'k':
-        if (u->view == V_MAIN)
-            move_cursor(u, -1);
-        else if (systemd_open && u->svc_cursor > 0)
+        if (u->view == V_MAIN) {
+            if (u->cursor > 0)
+                u->cursor--;
+        } else if (systemd_open && u->svc_cursor > 0)
             u->svc_cursor--;
         else if (!systemd_open)
             u->scroll--;
@@ -279,15 +274,13 @@ static void on_key(const vg_config *cfg, ui_t *u, char k, int *want_refresh)
         u->scroll = 0;
         if (u->view == V_MAIN) {
             u->cursor = 0;
-            fix_cursor(u);
         }
         u->svc_cursor = 0;
         break;
     case 'G':
         u->scroll = TUI_MAX_LINES;
         if (u->view == V_MAIN) {
-            u->cursor = g_nres - 1;
-            fix_cursor(u);
+            u->cursor = last_visible(u);
         }
         u->svc_cursor = g_nsvc > 0 ? g_nsvc - 1 : 0;
         break;
@@ -296,7 +289,8 @@ static void on_key(const vg_config *cfg, ui_t *u, char k, int *want_refresh)
     case 'f': case 'F':
         if (u->view == V_MAIN) {
             u->filter = !u->filter;
-            fix_cursor(u);
+            u->cursor = 0;
+            u->scroll = 0;
         }
         break;
     case 'a': case 'A':
@@ -307,7 +301,7 @@ static void on_key(const vg_config *cfg, ui_t *u, char k, int *want_refresh)
     }
 }
 
-int tui_main(const vg_config *cfg, int interval_sec, int show_cmds)
+int tui_main(vg_config *cfg, int interval_sec, int show_cmds)
 {
     if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)) {
         fprintf(stderr, "vigil top: needs an interactive terminal (try `vigil check`)\n");

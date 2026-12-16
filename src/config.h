@@ -65,7 +65,8 @@ typedef struct {
     char webhook_type[16]; /* none | ntfy | discord | generic */
     char webhook_url[VG_PATH_MAX];
     char docker_socket[VG_PATH_MAX];
-    int show_commands; /* print the shell command behind each check */
+    int discover_disks, discover_docker;
+    int show_commands; /* -1 contextual, 0 hidden, 1 all */
 
     vg_host_cfg host;
     vg_systemd_cfg systemd;
@@ -78,6 +79,7 @@ typedef struct {
     int ndisks, ndockers, nhttps, ntcps, nbackups, nsmarts;
 } vg_config;
 
+int config_valid_container(const char *s);
 void config_defaults(vg_config *cfg);
 
 /* Parse text (NUL-terminated). `src` names the file in error messages.

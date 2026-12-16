@@ -383,7 +383,7 @@ int main(void)
         {"docker inspect eval", suite_docker_eval}, {"report", suite_report},
         {"init discovery", suite_init}, {"config lookup", suite_config_find},   {"exec (fork/execvp)", suite_exec},
         {"systemd services", suite_systemd}, {"service details", suite_svc}, {"shell quoting", suite_cmd},
-        {"explain commands", suite_explain},     {"report commands", suite_report_cmds},
+        {"explain commands", suite_explain},     {"report commands", suite_report_cmds}, {"guided checks", suite_guidance},
         {"mock docker unix socket", suite_mock_docker},
         {"mock tcp/http server", suite_mock_net},
         {"daemon cycle", suite_daemon},

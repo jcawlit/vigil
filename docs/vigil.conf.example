@@ -10,7 +10,9 @@ history_max_kb = 512           # history.tsv is trimmed to half when it grows pa
 docker_socket = /var/run/docker.sock
 # webhook_type = ntfy          # none | ntfy | discord | generic
 # webhook_url = https://ntfy.sh/my-home-server
-show_commands = yes            # print the shell command behind each check (also: --no-commands)
+discover_disks = yes           # also check newly mounted filesystems
+discover_docker = yes          # also check containers found on docker_socket
+# show_commands = yes          # yes shows all commands, no hides them. Omit for contextual help
 
 [host]
 enabled = yes
@@ -19,7 +21,7 @@ mem_crit_pct = 92
 cpu_warn_pct = 85
 cpu_crit_pct = 97
 swap_warn_pct = 80
-load_warn = 4.0                # 5-minute load average; 0 = auto (1.5 x CPUs)
+load_warn = 0                  # 5-minute load average; 0 = auto (1.5 x CPUs)
 load_crit = 0                  # 0 = auto (3 x CPUs)
 temp_warn_c = 80
 temp_crit_c = 90
@@ -42,7 +44,7 @@ require_mount = yes            # CRIT if the drive isn't mounted (dir exists on 
 
 [docker audiobookshelf]
 container = audiobookshelf     # defaults to the section name
-max_restarts = 3               # WARN above this RestartCount (crash loop)
+max_restarts = 3               # WARN above this cumulative restart count
 
 [http audiobookshelf]
 url = http://127.0.0.1:13378/status   # https:// is probed via curl if installed

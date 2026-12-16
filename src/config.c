@@ -35,6 +35,8 @@ static const field general_fields[] = {
     FLD(vg_config, webhook_type, F_STR, 0, 0),
     FLD(vg_config, webhook_url, F_STR, 0, 0),
     FLD(vg_config, docker_socket, F_STR, 0, 0),
+    FLD(vg_config, discover_disks, F_BOOL, 0, 1),
+    FLD(vg_config, discover_docker, F_BOOL, 0, 1),
     FLD(vg_config, show_commands, F_BOOL, 0, 1),
 };
 
@@ -132,7 +134,8 @@ void config_defaults(vg_config *cfg)
     vg_strlcpy(cfg->state_dir, "/var/lib/vigil", sizeof cfg->state_dir);
     vg_strlcpy(cfg->webhook_type, "none", sizeof cfg->webhook_type);
     vg_strlcpy(cfg->docker_socket, "/var/run/docker.sock", sizeof cfg->docker_socket);
-    cfg->show_commands = 1;
+    cfg->discover_disks = cfg->discover_docker = 1;
+    cfg->show_commands = -1; /* compact report, commands on selection in top */
     cfg->host = (vg_host_cfg){1, 80, 92, 85, 97, 80, 0, 0, 80, 90};
     cfg->systemd.enabled = 1;
     cfg->systemd.timeout_ms = 5000;

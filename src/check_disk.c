@@ -27,6 +27,7 @@ static int is_mountpoint(const char *path)
 void check_disk(const vg_disk_cfg *c, vg_result *r)
 {
     vg_result_init(r, VG_K_DISK, c->path);
+    r->metric = -1; /* unavailable measurements must not look like empty disks */
     r->d.disk.days_to_full = -1;
 
     struct statvfs sv;
@@ -61,12 +62,18 @@ void check_disk(const vg_disk_cfg *c, vg_result *r)
         vg_result_add(r, VG_WARN, "%.0f%% used (warn %d%%)", d->pct, c->warn_pct);
 }
 
+static int valid_sample(const hist_point *p, uint32_t key)
+{
+    /* Earlier history files recorded a missing mount as CRIT with zero used. */
+    return p->key == key && p->value >= 0 && p->status != VG_SKIP && !(p->status == VG_CRIT && p->value == 0);
+}
+
 double disk_forecast_days(const hist_point *p, size_t n, uint32_t key, double free_gb)
 {
     double st = 0, su = 0, tmin = 0, tmax = 0;
     size_t m = 0;
     for (size_t i = 0; i < n; i++) {
-        if (p[i].key != key)
+        if (!valid_sample(&p[i], key))
             continue;
         double t = (double)p[i].t;
         if (m == 0 || t < tmin) tmin = t;
@@ -79,7 +86,7 @@ double disk_forecast_days(const hist_point *p, size_t n, uint32_t key, double fr
         return -1;
     double tm = st / (double)m, um = su / (double)m, num = 0, den = 0;
     for (size_t i = 0; i < n; i++) {
-        if (p[i].key != key)
+        if (!valid_sample(&p[i], key))
             continue;
         double dt = (double)p[i].t - tm;
         num += dt * (p[i].value - um);

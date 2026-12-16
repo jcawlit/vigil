@@ -71,14 +71,14 @@ void smart_parse(const char *text, vg_smart_detail *d)
 void smart_evaluate(const vg_smart_cfg *c, const char *output, int exit_status, vg_result *r)
 {
     if (exit_status == 127) {
-        vg_result_add(r, VG_SKIP, "smartctl not installed (apt install smartmontools)");
+        vg_result_add(r, VG_SKIP, "smartctl not installed (part of smartmontools)");
         return;
     }
     vg_smart_detail *d = &r->d.smart;
     smart_parse(output, d);
     /* smartctl exit bit 1: device open failed (usually permissions). */
     if (d->health < 0 && ((exit_status & 2) || strstr(output, "Permission denied"))) {
-        vg_result_add(r, VG_WARN, "cannot open device (run as root or grant disk group access)");
+        vg_result_add(r, VG_WARN, "cannot open device (check read permissions)");
         return;
     }
     if (d->health < 0) {
@@ -86,8 +86,10 @@ void smart_evaluate(const vg_smart_cfg *c, const char *output, int exit_status, 
         return;
     }
     r->has_detail = 1;
+    if (exit_status & 8)
+        d->health = 0;
     r->metric = d->temp_c;
-    if (d->health == 0 || (exit_status & 8))
+    if (d->health == 0)
         vg_result_add(r, VG_CRIT, "SMART health FAILED - replace drive");
     if (d->temp_c >= 0 && c->temp_crit_c > 0 && d->temp_c >= c->temp_crit_c)
         vg_result_add(r, VG_CRIT, "drive temp %dC (crit %dC)", d->temp_c, c->temp_crit_c);
@@ -106,7 +108,7 @@ void check_smart(const vg_smart_cfg *c, vg_result *r)
     vg_strlcpy(dev, c->device, sizeof dev);
     char a0[] = "smartctl", a1[] = "-H", a2[] = "-A";
     char *argv[] = {a0, a1, a2, dev, NULL};
-    cmd_add_ran(r, "health verdict plus attribute table", argv);
+    cmd_add_ran(r, "-H shows drive health and -A lists device attributes", argv);
 
     char *out = malloc(SMART_OUT_MAX); /* owned here */
     if (!out) {
